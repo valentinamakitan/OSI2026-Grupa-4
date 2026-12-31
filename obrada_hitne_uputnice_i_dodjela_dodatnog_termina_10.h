@@ -1,12 +1,12 @@
 #ifndef OBRADA_HITNE_UPUTNICE_I_DODJELA_DODATNOG_TERMINA_10_H_INCLUDED
 #define OBRADA_HITNE_UPUTNICE_I_DODJELA_DODATNOG_TERMINA_10_H_INCLUDED
 
-
 #include <string>
 #include <fstream>
 #include <sstream>
 #include <iostream>
 #include <ctime>
+#include <cstddef>
 
 class PutanjeHitnihUputnica {
 private:
@@ -120,12 +120,14 @@ public:
     void dodijeliPacijentu(
         const std::string& idPacijenta,
         const std::string& idUputnice,
+        const std::string& noviTip,
         const std::string& noviStatus,
         const std::string& koZakazao,
         const std::string& novaNapomena
     ) {
         pacijentId = idPacijenta;
         uputnicaId = idUputnice;
+        tipTermina = noviTip;
         status = noviStatus;
         zakazao = koZakazao;
         napomena = novaNapomena;
@@ -181,22 +183,40 @@ private:
     std::string zaglavljeTermini;
 
     static std::string trim(const std::string& s) {
-        size_t start = 0;
+        std::size_t start = 0;
         while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
             ++start;
         }
-        size_t end = s.size();
+        std::size_t end = s.size();
         while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n')) {
             --end;
         }
         return s.substr(start, end - start);
     }
 
+    static std::string csvEscapuj(const std::string& s) {
+        bool trebaNavodnike = false;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == ',' || s[i] == ';' || s[i] == '"' || s[i] == '\n' || s[i] == '\r') {
+                trebaNavodnike = true;
+                break;
+            }
+        }
+        if (!trebaNavodnike) return s;
+        std::string izlaz = "\"";
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '"') izlaz += "\"\"";
+            else izlaz += s[i];
+        }
+        izlaz += "\"";
+        return izlaz;
+    }
+
     static char detektujSeparator(const std::string& linija) {
         int tackaZarez = 0;
         int zarez = 0;
         bool uNavodnicima = false;
-        for (size_t i = 0; i < linija.size(); ++i) {
+        for (std::size_t i = 0; i < linija.size(); ++i) {
             char c = linija[i];
             if (c == '"') {
                 uNavodnicima = !uNavodnicima;
@@ -213,7 +233,7 @@ private:
         int brojac = 0;
         std::string token;
         bool uNavodnicima = false;
-        for (size_t i = 0; i < linija.size(); ++i) {
+        for (std::size_t i = 0; i < linija.size(); ++i) {
             char c = linija[i];
             if (c == '"') {
                 if (uNavodnicima && i + 1 < linija.size() && linija[i + 1] == '"') {
@@ -317,7 +337,6 @@ private:
     }
 
     void kopirajIz(const ObradaHitneUputnice& drugi) {
-        oslobodi();
         putanje = drugi.putanje;
         pragDanaN = drugi.pragDanaN;
         zaglavljeUputnice = drugi.zaglavljeUputnice;
@@ -332,6 +351,293 @@ private:
         kapacitetTermina = drugi.kapacitetTermina;
         termini = (kapacitetTermina > 0) ? new ZapisTerminaHitno[kapacitetTermina] : nullptr;
         for (int i = 0; i < brojTermina; ++i) termini[i] = drugi.termini[i];
+    }
+
+    void ucitajKonfiguraciju() {
+        pragDanaN = 7;
+        std::ifstream f(putanje.konfiguracijaTxt().c_str());
+        if (!f.is_open()) return;
+        std::string linija;
+        while (std::getline(f, linija)) {
+            linija = trim(linija);
+            if (linija.empty() || linija[0] == '#') continue;
+            std::size_t pos = linija.find('=');
+            if (pos == std::string::npos) continue;
+            std::string kljuc = trim(linija.substr(0, pos));
+            std::string vrijednost = trim(linija.substr(pos + 1));
+            if (kljuc == "n" || kljuc == "N" || kljuc == "prag_hitni_dani" || kljuc == "rok_hitne_uputnice_dani") {
+                int v = sigurnoStoi(vrijednost, 7);
+                if (v > 0) pragDanaN = v;
+            }
+        }
+    }
+
+    void ucitajUputnice() {
+        zaglavljeUputnice = "id,pacijent_id,specijalnost,hitnost,datum_vazenja_do,iskoristena,vazeca";
+        std::ifstream f(putanje.uputniceCsv().c_str());
+        if (!f.is_open()) return;
+        std::string linija;
+        bool prvi = true;
+        while (std::getline(f, linija)) {
+            linija = trim(linija);
+            if (linija.empty()) continue;
+            if (prvi) { zaglavljeUputnice = linija; prvi = false; continue; }
+            std::string kol[12];
+            int n = podijeliCsv(linija, kol, 12);
+            if (n < 4) continue;
+            std::string vaziDo = (n >= 5) ? kol[4] : "";
+            int isk = (n >= 6) ? sigurnoStoi(kol[5], 0) : 0;
+            int vaz = (n >= 7) ? sigurnoStoi(kol[6], 1) : 1;
+            osigurajKapacitetUputnice();
+            uputnice[brojUputnica++] = ZapisUputnice(kol[0], kol[1], kol[2], kol[3], vaziDo, isk, vaz);
+        }
+    }
+
+    void ucitajTermine() {
+        zaglavljeTermini = "id,ljekar_id,ambulant_id,pacijent_id,uputnica_id,datum_vrijeme,trajanje_min,tip_termina,status,zakazao,napomena";
+        std::ifstream f(putanje.terminiCsv().c_str());
+        if (!f.is_open()) return;
+        std::string linija;
+        bool prvi = true;
+        while (std::getline(f, linija)) {
+            linija = trim(linija);
+            if (linija.empty()) continue;
+            if (prvi) { zaglavljeTermini = linija; prvi = false; continue; }
+            std::string kol[14];
+            int n = podijeliCsv(linija, kol, 14);
+            if (n < 9) continue;
+            std::string zak = (n >= 10) ? kol[9] : "";
+            std::string nap = (n >= 11) ? kol[10] : "";
+            osigurajKapacitetTermini();
+            termini[brojTermina++] = ZapisTerminaHitno(
+                kol[0], kol[1], kol[2], kol[3], kol[4], kol[5], kol[6], kol[7], kol[8], zak, nap
+            );
+        }
+    }
+
+    bool sacuvajUputnice() const {
+        std::ofstream f(putanje.uputniceCsv().c_str());
+        if (!f.is_open()) return false;
+        f << zaglavljeUputnice << "\n";
+        for (int i = 0; i < brojUputnica; ++i) {
+            f << csvEscapuj(uputnice[i].getId()) << ","
+              << csvEscapuj(uputnice[i].getPacijentId()) << ","
+              << csvEscapuj(uputnice[i].getSpecijalnost()) << ","
+              << csvEscapuj(uputnice[i].getHitnost()) << ","
+              << csvEscapuj(uputnice[i].getDatumVazenjaDo()) << ","
+              << uputnice[i].getIskoristena() << ","
+              << uputnice[i].getStatusVazeca() << "\n";
+        }
+        f.flush();
+        bool ok = !f.fail();
+        f.close();
+        return ok && !f.fail();
+    }
+
+    bool sacuvajTermine() const {
+        std::ofstream f(putanje.terminiCsv().c_str());
+        if (!f.is_open()) return false;
+        f << zaglavljeTermini << "\n";
+        for (int i = 0; i < brojTermina; ++i) {
+            f << csvEscapuj(termini[i].getId()) << ","
+              << csvEscapuj(termini[i].getLjekarId()) << ","
+              << csvEscapuj(termini[i].getAmbulantId()) << ","
+              << csvEscapuj(termini[i].getPacijentId()) << ","
+              << csvEscapuj(termini[i].getUputnicaId()) << ","
+              << csvEscapuj(termini[i].getDatumVrijeme()) << ","
+              << csvEscapuj(termini[i].getTrajanjeMin()) << ","
+              << csvEscapuj(termini[i].getTipTermina()) << ","
+              << csvEscapuj(termini[i].getStatus()) << ","
+              << csvEscapuj(termini[i].getZakazao()) << ","
+              << csvEscapuj(termini[i].getNapomena()) << "\n";
+        }
+        f.flush();
+        bool ok = !f.fail();
+        f.close();
+        return ok && !f.fail();
+    }
+
+    int pronadjiUputnicu(const std::string& idUputnice) const {
+        for (int i = 0; i < brojUputnica; ++i) {
+            if (uputnice[i].getId() == idUputnice) return i;
+        }
+        return -1;
+    }
+
+    bool provjeriVazenjeINeiskoristenost(const ZapisUputnice& u, const std::string& referentniDatum) const {
+        if (u.getStatusVazeca() == 0 || u.getIskoristena() != 0) {
+            return false;
+        }
+        std::string hit = u.getHitnost();
+        if (hit != "HITNA" && hit != "hitna" && hit != "HITNO") {
+            return false;
+        }
+        std::time_t refT = 0;
+        std::time_t rokT = 0;
+        if (parsirajDatumTimeT(referentniDatum, refT) && parsirajDatumTimeT(u.getDatumVazenjaDo(), rokT)) {
+            if (rokT < refT) return false;
+        }
+        return true;
+    }
+
+    int pronadjiSlobodanTerminUNarednihNDana(const std::string& referentniDatum) const {
+        std::time_t refT = 0;
+        if (!parsirajDatumTimeT(referentniDatum, refT)) {
+            return -1;
+        }
+        double maxSekundi = static_cast<double>(pragDanaN) * 86400.0;
+        for (int i = 0; i < brojTermina; ++i) {
+            if (termini[i].getStatus() != "SLOBODAN") continue;
+            std::time_t tTermin = 0;
+            if (!parsirajDatumTimeT(termini[i].getDatumVrijeme(), tTermin)) continue;
+            double razlika = std::difftime(tTermin, refT);
+            if (razlika >= 0.0 && razlika <= maxSekundi) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+public:
+    explicit ObradaHitneUputnice(const std::string& korijenBaze = "baza_dom_zdravlja-v2")
+        : putanje(korijenBaze),
+          pragDanaN(7),
+          uputnice(nullptr), brojUputnica(0), kapacitetUputnica(0),
+          termini(nullptr), brojTermina(0), kapacitetTermina(0) {}
+
+    ObradaHitneUputnice(const ObradaHitneUputnice& drugi)
+        : putanje(drugi.putanje),
+          pragDanaN(drugi.pragDanaN),
+          uputnice(nullptr), brojUputnica(0), kapacitetUputnica(0),
+          termini(nullptr), brojTermina(0), kapacitetTermina(0) {
+        kopirajIz(drugi);
+    }
+
+    ObradaHitneUputnice& operator=(const ObradaHitneUputnice& drugi) {
+        if (this != &drugi) {
+            oslobodi();
+            kopirajIz(drugi);
+        }
+        return *this;
+    }
+
+    ~ObradaHitneUputnice() { oslobodi(); }
+
+    void ucitajIzBaze() {
+        oslobodi();
+        ucitajKonfiguraciju();
+        ucitajUputnice();
+        ucitajTermine();
+    }
+
+    int getPragDanaN() const { return pragDanaN; }
+
+    RezultatObradeHitneUputnice obradiHitnuUputnicu(
+        const std::string& idUputnice,
+        const std::string& referentniDatum
+    ) {
+        int idxU = pronadjiUputnicu(idUputnice);
+        if (idxU == -1) {
+            return RezultatObradeHitneUputnice(false, false, "", "", "Zahtjev odbijen: uputnica ne postoji.");
+        }
+
+        if (!provjeriVazenjeINeiskoristenost(uputnice[idxU], referentniDatum)) {
+            return RezultatObradeHitneUputnice(
+                false, false, "", "", "Zahtjev odbijen: uputnica je nevazeca, iskoristena ili nije hitna."
+            );
+        }
+
+        int idxT = pronadjiSlobodanTerminUNarednihNDana(referentniDatum);
+        if (idxT == -1) {
+            return RezultatObradeHitneUputnice(
+                false,
+                true,
+                "",
+                "",
+                "Nema slobodnih termina u narednih n dana. Zahtjev je proslijedjen medicinskoj sestri za rucnu dodjelu."
+            );
+        }
+
+        termini[idxT].dodijeliPacijentu(
+            uputnice[idxU].getPacijentId(),
+            uputnice[idxU].getId(),
+            "HITNI",
+            "ZAKAZAN",
+            "SISTEM",
+            "Hitna uputnica"
+        );
+        uputnice[idxU].oznaciIskoristena();
+
+        if (!sacuvajTermine() || !sacuvajUputnice()) {
+            return RezultatObradeHitneUputnice(false, false, "", "", "Greska pri cuvanju izmjena u bazi.");
+        }
+
+        return RezultatObradeHitneUputnice(
+            true,
+            false,
+            termini[idxT].getId(),
+            termini[idxT].getDatumVrijeme(),
+            "Dodijeljen je termin za hitnu uputnicu."
+        );
+    }
+
+    RezultatObradeHitneUputnice rucnoDodijeliDodatniTermin(
+        const std::string& ulogaKorisnika,
+        const std::string& idUputnice,
+        const std::string& idLjekara,
+        const std::string& idAmbulante,
+        const std::string& datumVrijeme,
+        const std::string& trajanjeMin
+    ) {
+        if (!jeMedicinskaSestra(ulogaKorisnika)) {
+            return RezultatObradeHitneUputnice(
+                false, true, "", "", "Pristup odbijen: rucnu dodjelu dodatnog termina vrsi medicinska sestra."
+            );
+        }
+
+        int idxU = pronadjiUputnicu(idUputnice);
+        if (idxU == -1) {
+            return RezultatObradeHitneUputnice(false, true, "", "", "Uputnica ne postoji.");
+        }
+
+        if (uputnice[idxU].getStatusVazeca() == 0 || uputnice[idxU].getIskoristena() != 0) {
+            return RezultatObradeHitneUputnice(
+                false, true, "", "", "Uputnica je nevazeca ili vec iskoristena."
+            );
+        }
+
+        int noviBroj = brojTermina + 1;
+        std::string noviId = "HIT_" + std::to_string(noviBroj);
+
+        ZapisTerminaHitno noviTermin(
+            noviId,
+            idLjekara,
+            idAmbulante,
+            uputnice[idxU].getPacijentId(),
+            uputnice[idxU].getId(),
+            datumVrijeme,
+            trajanjeMin,
+            "HITNI",
+            "ZAKAZAN",
+            "MEDICINSKA_SESTRA",
+            "Rucno dodijeljen dodatni termin"
+        );
+
+        osigurajKapacitetTermini();
+        termini[brojTermina++] = noviTermin;
+        uputnice[idxU].oznaciIskoristena();
+
+        if (!sacuvajTermine() || !sacuvajUputnice()) {
+            return RezultatObradeHitneUputnice(false, true, "", "", "Greska pri cuvanju dodatnog termina.");
+        }
+
+        return RezultatObradeHitneUputnice(
+            true,
+            false,
+            noviId,
+            datumVrijeme,
+            "Medicinska sestra je rucno dodijelila dodatni termin za hitnu uputnicu."
+        );
     }
 };
 
