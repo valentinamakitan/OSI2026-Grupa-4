@@ -7,6 +7,7 @@
 #include <iostream>
 #include <ctime>
 #include <cstddef>
+#include <cctype>
 
 class PutanjeHitnihUputnica {
 private:
@@ -194,6 +195,14 @@ private:
         return s.substr(start, end - start);
     }
 
+    static std::string naMala(const std::string& s) {
+        std::string out = s;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            out[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(out[i])));
+        }
+        return out;
+    }
+
     static std::string csvEscapuj(const std::string& s) {
         bool trebaNavodnike = false;
         for (std::size_t i = 0; i < s.size(); ++i) {
@@ -206,6 +215,7 @@ private:
         std::string izlaz = "\"";
         for (std::size_t i = 0; i < s.size(); ++i) {
             if (s[i] == '"') izlaz += "\"\"";
+            else if (s[i] == '\n' || s[i] == '\r') izlaz += ' ';
             else izlaz += s[i];
         }
         izlaz += "\"";
@@ -266,26 +276,35 @@ private:
         }
     }
 
-    static bool parsirajDatumTimeT(const std::string& tekst, std::time_t& rezultat) {
-        if (tekst.size() < 10) return false;
+    static bool parsirajDatumTimeT(const std::string& tekst, std::time_t& rezultat, bool krajDanaAkoNemaVremena = false) {
+        std::string t = trim(tekst);
+        if (t.size() < 10) return false;
         int d = 0, m = 0, g = 0;
-        int sat = 8, min = 0;
+        int sat = krajDanaAkoNemaVremena ? 23 : 0;
+        int min = krajDanaAkoNemaVremena ? 59 : 0;
+        int sek = krajDanaAkoNemaVremena ? 59 : 0;
+        bool imaVrijeme = false;
+
         try {
-            if (tekst[2] == '.' && tekst[5] == '.') {
-                d = std::stoi(tekst.substr(0, 2));
-                m = std::stoi(tekst.substr(3, 2));
-                g = std::stoi(tekst.substr(6, 4));
-                if (tekst.size() >= 16 && tekst[10] == ' ') {
-                    sat = std::stoi(tekst.substr(11, 2));
-                    min = std::stoi(tekst.substr(14, 2));
+            if (t[2] == '.' && t[5] == '.') {
+                d = std::stoi(t.substr(0, 2));
+                m = std::stoi(t.substr(3, 2));
+                g = std::stoi(t.substr(6, 4));
+                if (t.size() >= 16 && t[10] == ' ') {
+                    sat = std::stoi(t.substr(11, 2));
+                    min = std::stoi(t.substr(14, 2));
+                    sek = 0;
+                    imaVrijeme = true;
                 }
-            } else if (tekst[4] == '-' && tekst[7] == '-') {
-                g = std::stoi(tekst.substr(0, 4));
-                m = std::stoi(tekst.substr(5, 2));
-                d = std::stoi(tekst.substr(8, 2));
-                if (tekst.size() >= 16 && (tekst[10] == ' ' || tekst[10] == 'T')) {
-                    sat = std::stoi(tekst.substr(11, 2));
-                    min = std::stoi(tekst.substr(14, 2));
+            } else if (t[4] == '-' && t[7] == '-') {
+                g = std::stoi(t.substr(0, 4));
+                m = std::stoi(t.substr(5, 2));
+                d = std::stoi(t.substr(8, 2));
+                if (t.size() >= 16 && (t[10] == ' ' || t[10] == 'T')) {
+                    sat = std::stoi(t.substr(11, 2));
+                    min = std::stoi(t.substr(14, 2));
+                    sek = 0;
+                    imaVrijeme = true;
                 }
             } else {
                 return false;
@@ -294,13 +313,17 @@ private:
             return false;
         }
 
+        if (imaVrijeme) {
+            sek = 0;
+        }
+
         std::tm tmVrijeme = {};
         tmVrijeme.tm_year = g - 1900;
         tmVrijeme.tm_mon = m - 1;
         tmVrijeme.tm_mday = d;
         tmVrijeme.tm_hour = sat;
         tmVrijeme.tm_min = min;
-        tmVrijeme.tm_sec = 0;
+        tmVrijeme.tm_sec = sek;
         tmVrijeme.tm_isdst = -1;
 
         rezultat = std::mktime(&tmVrijeme);
@@ -308,7 +331,8 @@ private:
     }
 
     static bool jeMedicinskaSestra(const std::string& uloga) {
-        return uloga == "Medicinska sestra" || uloga == "MEDICINSKA_SESTRA" || uloga == "sestra";
+        std::string u = naMala(trim(uloga));
+        return u == "medicinska sestra" || u == "medicinska_sestra" || u == "sestra";
     }
 
     void oslobodi() {
@@ -363,9 +387,9 @@ private:
             if (linija.empty() || linija[0] == '#') continue;
             std::size_t pos = linija.find('=');
             if (pos == std::string::npos) continue;
-            std::string kljuc = trim(linija.substr(0, pos));
+            std::string kljuc = naMala(trim(linija.substr(0, pos)));
             std::string vrijednost = trim(linija.substr(pos + 1));
-            if (kljuc == "n" || kljuc == "N" || kljuc == "prag_hitni_dani" || kljuc == "rok_hitne_uputnice_dani") {
+            if (kljuc == "n" || kljuc == "prag_hitni_dani" || kljuc == "rok_hitne_uputnice_dani") {
                 int v = sigurnoStoi(vrijednost, 7);
                 if (v > 0) pragDanaN = v;
             }
@@ -431,7 +455,7 @@ private:
         f.flush();
         bool ok = !f.fail();
         f.close();
-        return ok && !f.fail();
+        return ok;
     }
 
     bool sacuvajTermine() const {
@@ -454,7 +478,7 @@ private:
         f.flush();
         bool ok = !f.fail();
         f.close();
-        return ok && !f.fail();
+        return ok;
     }
 
     int pronadjiUputnicu(const std::string& idUputnice) const {
@@ -464,17 +488,25 @@ private:
         return -1;
     }
 
+    bool postojiTerminId(const std::string& idTermina) const {
+        for (int i = 0; i < brojTermina; ++i) {
+            if (termini[i].getId() == idTermina) return true;
+        }
+        return false;
+    }
+
     bool provjeriVazenjeINeiskoristenost(const ZapisUputnice& u, const std::string& referentniDatum) const {
         if (u.getStatusVazeca() == 0 || u.getIskoristena() != 0) {
             return false;
         }
-        std::string hit = u.getHitnost();
-        if (hit != "HITNA" && hit != "hitna" && hit != "HITNO") {
+        std::string hit = naMala(trim(u.getHitnost()));
+        if (hit != "hitna" && hit != "hitno") {
             return false;
         }
         std::time_t refT = 0;
         std::time_t rokT = 0;
-        if (parsirajDatumTimeT(referentniDatum, refT) && parsirajDatumTimeT(u.getDatumVazenjaDo(), rokT)) {
+        if (parsirajDatumTimeT(referentniDatum, refT, false) &&
+            parsirajDatumTimeT(u.getDatumVazenjaDo(), rokT, true)) {
             if (rokT < refT) return false;
         }
         return true;
@@ -482,14 +514,14 @@ private:
 
     int pronadjiSlobodanTerminUNarednihNDana(const std::string& referentniDatum) const {
         std::time_t refT = 0;
-        if (!parsirajDatumTimeT(referentniDatum, refT)) {
+        if (!parsirajDatumTimeT(referentniDatum, refT, false)) {
             return -1;
         }
         double maxSekundi = static_cast<double>(pragDanaN) * 86400.0;
         for (int i = 0; i < brojTermina; ++i) {
-            if (termini[i].getStatus() != "SLOBODAN") continue;
+            if (naMala(trim(termini[i].getStatus())) != "slobodan") continue;
             std::time_t tTermin = 0;
-            if (!parsirajDatumTimeT(termini[i].getDatumVrijeme(), tTermin)) continue;
+            if (!parsirajDatumTimeT(termini[i].getDatumVrijeme(), tTermin, false)) continue;
             double razlika = std::difftime(tTermin, refT);
             if (razlika >= 0.0 && razlika <= maxSekundi) {
                 return i;
@@ -531,6 +563,8 @@ public:
     }
 
     int getPragDanaN() const { return pragDanaN; }
+    int getBrojUputnica() const { return brojUputnica; }
+    int getBrojTermina() const { return brojTermina; }
 
     RezultatObradeHitneUputnice obradiHitnuUputnicu(
         const std::string& idUputnice,
@@ -608,6 +642,10 @@ public:
 
         int noviBroj = brojTermina + 1;
         std::string noviId = "HIT_" + std::to_string(noviBroj);
+        while (postojiTerminId(noviId)) {
+            ++noviBroj;
+            noviId = "HIT_" + std::to_string(noviBroj);
+        }
 
         ZapisTerminaHitno noviTermin(
             noviId,
