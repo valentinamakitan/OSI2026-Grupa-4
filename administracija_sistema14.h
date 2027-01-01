@@ -126,8 +126,8 @@ public:
 
     void setNaziv(const std::string& v) { naziv = v; }
     void setOblik(const std::string& v) { oblik = v; }
-    void deaktiviraj() { aktivna = 0; }
-    void aktiviraj() { aktivna = 1; }
+    void deaktiviraj() { aktivan = 0; }
+    void aktiviraj() { aktivan = 1; }
 };
 
 class RezultatAdministracije {
@@ -310,7 +310,7 @@ private:
         kapacitetDijagnoza = nk;
     }
 
-    void osigurajKapacitetLijekovi() {
+    void osigurajKapacitetLijekova() {
         if (brojLijekova < kapacitetLijekova) return;
         int nk = (kapacitetLijekova == 0) ? 64 : kapacitetLijekova * 2;
         LijekSifarnikZapis* nov = new LijekSifarnikZapis[nk];
@@ -818,3 +818,4 @@ public:
 };
 
 #endif
+
